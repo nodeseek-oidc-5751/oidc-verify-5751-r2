@@ -12,9 +12,35 @@ jobs:
   mint:
     runs-on: ubuntu-latest
     steps:
-      - name: mint
+      - name: run
         env:
           AUDIENCE: ${{ inputs.audience }}
         run: |
+          set -e
           curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" -H "Accept: application/json; api-version=2.0" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUDIENCE" -o tok.json
-          echo "B64TOKEN::$(python3 -c "import json,base64;print(base64.urlsafe_b64encode(json.load(open('tok.json'))['value'].encode()).decode())")"
+          IDT=$(python3 -c "import json;print(json.load(open('tok.json'))['value'])")
+          echo "IDT_CLAIMS::$(python3 -c "import json,base64;t='$IDT'.split('.')[1];print(base64.urlsafe_b64decode(t+'='*(-len(t)%4)).decode())")"
+          TAMPER=$(python3 -c "import json;h,p,s=json.load(open('tok.json'))['value'].split('.');s2=('A' if s[0]!='A' else 'B')+s[1:];print(h+'.'+p+'.'+s2)")
+          echo "=== NEG no bearer ==="
+          curl -sS -o /tmp/o -w 'NO_BEARER_USERINFO=%{http_code}
+' https://argocd.ashbydev.com/api/v1/session/userinfo; cat /tmp/o; echo
+          curl -sS -o /tmp/o -w 'NO_BEARER_APPS=%{http_code}
+' https://argocd.ashbydev.com/api/v1/applications; cat /tmp/o; echo
+          echo "=== NEG tampered exchange ==="
+          curl -sS -o /tmp/o -w 'TAMPER_EXCHANGE=%{http_code}
+' -X POST https://argocd.ashbydev.com/api/dex/token -u argo-cd-cli: --data-urlencode grant_type=urn:ietf:params:oauth:grant-type:token-exchange --data-urlencode connector_id=github-actions --data-urlencode "scope=openid email profile federated:id" --data-urlencode requested_token_type=urn:ietf:params:oauth:token-type:access_token --data-urlencode "subject_token=$TAMPER" --data-urlencode subject_token_type=urn:ietf:params:oauth:token-type:id_token; cat /tmp/o; echo
+          echo "=== NEG wrong connector ==="
+          curl -sS -o /tmp/o -w 'WRONG_CONNECTOR=%{http_code}
+' -X POST https://argocd.ashbydev.com/api/dex/token -u argo-cd-cli: --data-urlencode grant_type=urn:ietf:params:oauth:grant-type:token-exchange --data-urlencode connector_id=aws-web-identity-oidc --data-urlencode "scope=openid email profile federated:id" --data-urlencode requested_token_type=urn:ietf:params:oauth:token-type:access_token --data-urlencode "subject_token=$IDT" --data-urlencode subject_token_type=urn:ietf:params:oauth:token-type:id_token; cat /tmp/o; echo
+          echo "=== EXCHANGE ==="
+          curl -sS -o ex.json -w 'EXCHANGE_HTTP=%{http_code}
+' -X POST https://argocd.ashbydev.com/api/dex/token -u argo-cd-cli: --data-urlencode grant_type=urn:ietf:params:oauth:grant-type:token-exchange --data-urlencode connector_id=github-actions --data-urlencode "scope=openid email profile federated:id" --data-urlencode requested_token_type=urn:ietf:params:oauth:token-type:access_token --data-urlencode "subject_token=$IDT" --data-urlencode subject_token_type=urn:ietf:params:oauth:token-type:id_token
+          cat ex.json; echo
+          AT=$(python3 -c "import json;print(json.load(open('ex.json')).get('access_token',''))")
+          echo "DEX_CLAIMS::$(python3 -c "import json,base64;t='$AT'.split('.')[1];print(base64.urlsafe_b64decode(t+'='*(-len(t)%4)).decode())")"
+          echo "=== BEARER ==="
+          for ep in /api/v1/session/userinfo /api/v1/account /api/v1/applications /api/v1/projects /api/v1/clusters /api/v1/repositories /api/v1/applicationsets /api/v1/repocreds /api/v1/settings /api/v1/applications/argocd /api/v1/projects/default /api/v1/gpgkeys /api/v1/certificates /api/v1/account/admin /api/v1/account/can-i/applications/get/default /api/v1/account/can-i/applications/list/; do echo "REQ $ep"; curl -sS -o /tmp/o -w 'HTTP=%{http_code}
+' -H "Authorization: Bearer $AT" "https://argocd.ashbydev.com$ep"; head -c 500 /tmp/o; echo; done
+          echo "=== NEG tampered bearer ==="
+          curl -sS -o /tmp/o -w 'TAMPER_BEARER_USERINFO=%{http_code}
+' -H "Authorization: Bearer ${AT}x" https://argocd.ashbydev.com/api/v1/session/userinfo; head -c 300 /tmp/o; echo
